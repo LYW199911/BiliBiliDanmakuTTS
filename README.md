@@ -9,7 +9,7 @@
 1. **智能梗词库与网络缩写翻译**：
    - `AWSL` $\rightarrow$ “啊我死了”
    - `YYDS` $\rightarrow$ “永远的神”
-   - `2333` $\rightarrow$ “哈哈哈哈”
+   - `2333` $\rightarrow$ “哈哈”（多条同刷时聚合播报）
    - `草 / 下饭 / 泪目 / 前方高能 / 双厨狂喜` 针对听觉习惯特殊加权与优化。
 2. **多重复读折叠与趣味播报**：
    - 当多个人在短时间内刷 `？？？` 时，自动聚合播报：“全屏问号”。
@@ -59,5 +59,12 @@ BiliDanmakuTTS-Extension/
 ├── ui/
 │   ├── floating-panel.js      # 拟物化交互悬浮胶囊与控制卡片
 │   └── floating-panel.css     # 毛玻璃与 B 站粉白动效样式
+├── tests/                     # 核心逻辑单元测试
 └── bilibili-danmaku-tts.user.js # 单文件全功能 Userscript 版
+```
+
+运行测试（需 Node.js 18+，无需安装依赖）：
+
+```bash
+node --test tests/*.test.js
 ```

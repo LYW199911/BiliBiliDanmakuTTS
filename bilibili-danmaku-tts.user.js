@@ -323,8 +323,8 @@
     "AWSL": "啊我死了", "XSWL": "笑死我了", "YYDS": "永远的神", "U1S1": "有一说一",
     "DBQ": "对不起", "ZQSG": "真情实感", "KSWL": "嗑死我了", "BUSH": "不是", "BUSHI": "不是",
     "KDL": "嗑到了", "TQL": "太强了", "NB": "牛逼", "NBBB": "牛逼", "WOC": "卧槽", "WC": "卧槽",
-    "DDDD": "懂得都懂", "233": "哈哈", "2333": "哈哈哈哈", "23333": "哈哈哈哈",
-    "666": "溜溜溜", "6666": "太溜了", "草": "好生草", "下饭": "这也太下饭了",
+    "DDDD": "懂得都懂",
+    "666": "溜溜溜", "6666": "太溜了", "下饭": "这也太下饭了",
     "泪目": "泪目", "爷青回": "爷青回", "下次一定": "下次一定", "双厨狂喜": "双厨狂喜",
     "前方高能": "前方高能预警", "高能预警": "前方高能预警", "完结撒花": "完结撒花"
   };
@@ -335,33 +335,84 @@
     /^(第一|前排|来了|打卡|签到|盖楼|第一集|第一P|第\d+个?)$/i
   ];
 
+  // 刷屏类弹幕：不论长短都归一到同一个词，便于调度器跨条聚合计数
+  const SPAM_FAMILIES = [
+    [/^[?？]+$/, '问号'],
+    [/^(233+|哈+)$/, '哈哈'],
+    [/^(草|好草)+$/, '草']
+  ];
+
+  // 可以安全嵌在句子里替换的中文梗；其余中文词条是整句扩写，只在整条匹配时生效
+  const INLINE_CJK_SLANG = ['泰裤辣', '针不戳', '爷青回', '爷青结', '基操勿六'];
+
+  // 长词在前，保证 BUSHI 不会被 BUSH 抢先匹配
+  const byLengthDesc = (a, b) => b.length - a.length;
+  const slangAlternation = (test) => Object.keys(SLANG_MAP).filter(test).sort(byLengthDesc).join('|');
+
+  // 字母缩写必须是独立单词（NBA、SPEED 不应命中 NB、ED）
+  const INLINE_LATIN_RE = new RegExp(
+    `(^|[^A-Za-z0-9])(${slangAlternation(k => /^[A-Z][A-Z0-9]*$/.test(k))})(?![A-Za-z0-9])`, 'gi');
+  // 数字梗要排除真实数量（第666天、999元）
+  const INLINE_NUMBER_RE = new RegExp(
+    `(^|[^0-9.第])(233+|${slangAlternation(k => /^[0-9]+$/.test(k))})(?![0-9.%集话期楼天年月日号元块米个次万人分秒章])`, 'g');
+  const INLINE_CJK_RE = new RegExp(INLINE_CJK_SLANG.filter(k => SLANG_MAP[k]).join('|') || '(?!)', 'g');
+
+  // 拆出首尾标点，使“前方高能！！”也能整条查表
+  const EDGE_PUNCT_RE = /^([\s?？!！.~。，、,…]*)(.*?)([\s?？!！.~。，、,…]*)$/s;
+
+  function replaceSlang(text) {
+    const [, head, core, tail] = text.match(EDGE_PUNCT_RE);
+    const exact = SLANG_MAP[core.toUpperCase()];
+    if (exact) return head + exact + tail;
+
+    const lookup = (slang) => SLANG_MAP[slang.toUpperCase()] || '哈哈'; // 233+ 不在表中
+    const replaceWord = (match, before, slang) => {
+      // 长句中的缩写歧义较大，仅处理短句
+      return text.length <= slang.length + 4 ? before + lookup(slang) : match;
+    };
+    return text
+      .replace(INLINE_LATIN_RE, replaceWord)
+      .replace(INLINE_NUMBER_RE, replaceWord)
+      .replace(INLINE_CJK_RE, lookup);
+  }
+
+  /**
+   * 转换与清洗文本
+   * @param {string} rawText 原始弹幕文本
+   * @returns {{ cleanText: string, isJunk: boolean, normalizedText: string }}
+   */
   function normalizeDanmaku(rawText) {
-    if (!rawText) return { cleanText: '', isJunk: true, normalizedText: '' };
+    if (!rawText || typeof rawText !== 'string') {
+      return { cleanText: '', isJunk: true, normalizedText: '' };
+    }
+
     let text = rawText.trim();
 
-    for (const pat of JUNK_PATTERNS) {
-      if (pat.test(text)) {
-        if (/^[?？]+$/.test(text)) return { cleanText: '问号', isJunk: false, normalizedText: '问号' };
-        if (/^233+$/.test(text)) return { cleanText: '哈哈', isJunk: false, normalizedText: '哈哈' };
-        return { cleanText: '', isJunk: true, normalizedText: '' };
+    // 1. 刷屏类归一化，保留给后续聚合统计
+    for (const [pattern, word] of SPAM_FAMILIES) {
+      if (pattern.test(text)) {
+        return { cleanText: word, isJunk: false, normalizedText: word };
       }
     }
 
-    const upper = text.toUpperCase();
-    if (SLANG_MAP[upper]) {
-      text = SLANG_MAP[upper];
-    } else {
-      for (const [slang, rep] of Object.entries(SLANG_MAP)) {
-        if (text.toUpperCase().includes(slang) && text.length <= slang.length + 3) {
-          text = text.replace(new RegExp(slang, 'gi'), rep);
-        }
-      }
+    // 2. 水弹幕直接废弃；梗词表里有的词条（666、CP 等）优先于水弹幕规则
+    if (!SLANG_MAP[text.toUpperCase()] && JUNK_PATTERNS.some(pattern => pattern.test(text))) {
+      return { cleanText: '', isJunk: true, normalizedText: '' };
     }
 
+    // 3. 替换梗词
+    text = replaceSlang(text);
+
+    // 4. 压缩过多的连续重叠字与感叹号/问号
+    text = text.replace(/(.)\1{4,}/g, '$1$1'); // 任何字符连续超过4次，压缩为2次
     text = text.replace(/[?？]{2,}/g, '？');
     text = text.replace(/[!！]{2,}/g, '！');
 
-    return { cleanText: text, isJunk: text.length === 0, normalizedText: text.toLowerCase() };
+    return {
+      cleanText: text,
+      isJunk: text.length === 0,
+      normalizedText: text.toLowerCase()
+    };
   }
 
   // ==========================================
@@ -388,11 +439,8 @@
 
     onSeek(currentTime) {
       this.pendingQueue = [];
-      let idx = 0;
-      while (idx < this.danmakuList.length && this.danmakuList[idx].time < currentTime) {
-        idx++;
-      }
-      this.currentIndex = idx;
+      const idx = this.danmakuList.findIndex(d => d.time >= currentTime - 0.2);
+      this.currentIndex = idx === -1 ? this.danmakuList.length : idx;
     }
 
     tick(currentTime, isSpeaking) {
@@ -446,7 +494,7 @@
 
           if (text.includes('高能') || text.includes('泪目')) priority += 25;
 
-          if (priority >= this.minPriority) {
+          if (this.minPriority <= 0 || priority >= this.minPriority) {
             validBatch.push({
               textToSpeak: text,
               priority: priority,
@@ -499,11 +547,19 @@
   // ==========================================
   // 4. TTS 与侧链压限引擎 (TTSEngine)
   // ==========================================
+  // 压音期间，与引擎写入值相差超过此幅度才视为用户手动调节（容忍播放器自身的取整）
+  const VOLUME_TOLERANCE = 0.02;
+  const SPEECH_START_TIMEOUT_MS = 5000;
+
   class TTSEngine {
     constructor() {
-      this.isSpeaking = false;
+      this.isSpeaking = false;          // 从提交发音请求起即为 true，而非等到真正出声
+      this.currentUtterance = null;
+      this._finishCurrent = null;       // 结束当前朗读并清理其定时器
       this.videoEl = null;
-      this.origVol = 1.0;
+      this.origVol = 1.0;               // 用户设定的真实音量，绝不从压音/淡入淡出的中间值读取
+      this.isDucked = false;            // 从开始压低到完全恢复期间为 true
+      this._lastWrittenVolume = null;   // 引擎最近一次写入的音量，用于区分用户操作
       this.duckingEnabled = true;
       this.duckingFactor = 0.35;
       this.baseRate = 1.15;
@@ -525,21 +581,52 @@
       return Math.max(0.0, Math.min(1.0, this.volume));
     }
 
-    setVideo(v) {
-      if (this.videoEl && this._onVolChange) {
+    setVideo(videoEl) {
+      if (this.videoEl === videoEl) return;
+
+      if (this.videoEl) {
         this.videoEl.removeEventListener('volumechange', this._onVolChange);
+        this._stopFade();
+        if (this.isDucked) {
+          this.videoEl.volume = this.origVol;
+          this.isDucked = false;
+        }
       }
-      this.videoEl = v;
-      if (v) {
-        this.origVol = v.volume;
-        this._onVolChange = () => {
-          if (!this.isSpeaking) {
-            this.origVol = v.volume;
-            if (this.onVideoVolumeChange) this.onVideoVolumeChange(this.origVol);
-          }
-        };
-        v.addEventListener('volumechange', this._onVolChange);
+
+      this.videoEl = videoEl;
+      if (videoEl) {
+        this.origVol = videoEl.volume;
+
+        // 实时监听 B 站原生播放器音量滑块变化
+        this._onVolChange = () => this._syncUserVolume();
+        videoEl.addEventListener('volumechange', this._onVolChange);
       }
+    }
+
+    /**
+     * 若当前音量是用户调出来的，则采纳为新的原音量。
+     * 压音期间用户的调节同样生效：以其听到的音量为准，并停止正在进行的淡入淡出。
+     * @returns {boolean} 压音期间是否检测到用户调节
+     */
+    _syncUserVolume() {
+      const current = this.videoEl.volume;
+      if (this.isDucked && Math.abs(current - this._lastWrittenVolume) <= VOLUME_TOLERANCE) {
+        return false;
+      }
+
+      const changedWhileDucked = this.isDucked;
+      this._stopFade();
+      this.isDucked = false;
+      this.origVol = current;
+      if (typeof this.onVideoVolumeChange === 'function') {
+        this.onVideoVolumeChange(current);
+      }
+      return changedWhileDucked;
+    }
+
+    _stopFade() {
+      clearInterval(this.duckTimer);
+      this.duckTimer = null;
     }
 
     speak(item) {
@@ -547,11 +634,14 @@
       if (window.speechSynthesis.paused) {
         window.speechSynthesis.resume();
       }
-      if (this.isSpeaking && window.speechSynthesis.speaking) {
+      if (this._finishCurrent) {
+        this._finishCurrent();
         window.speechSynthesis.cancel();
       }
 
       const u = new SpeechSynthesisUtterance(item.textToSpeak);
+      this.currentUtterance = u;
+      this.isSpeaking = true; // 立即占用：云端音色出声前有延迟，期间不能再提交新的朗读
       u.lang = 'zh-CN';
       u.rate = item.rate || this.baseRate;
       u.volume = this.getEffectiveVolume();
@@ -573,21 +663,53 @@
         }
       }, 2500);
 
-      u.onstart = () => {
-        this.isSpeaking = true;
-        this.applyDucking(true);
-        if (this.onStart) this.onStart(item.textToSpeak);
-      };
+      let watchdogTimer = null;
 
-      const cleanup = () => {
+      // 结束本条朗读：恢复原视频音量。每条只执行一次，迟到的事件不会影响后续朗读
+      const finish = () => {
+        if (this.currentUtterance !== u) return;
         clearInterval(keepAlive);
+        clearTimeout(watchdogTimer);
         this.isSpeaking = false;
+        this.currentUtterance = null;
+        this._finishCurrent = null;
         this.applyDucking(false);
-        if (this.onEnd) this.onEnd();
+        if (typeof this.onEnd === 'function') {
+          this.onEnd();
+        }
+      };
+      this._finishCurrent = finish;
+
+      // 浏览器防假死看门狗：超时仍未出声或未结束则强制复位，并取消残留发音以免堆积
+      const armWatchdog = (timeoutMs) => {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = setTimeout(() => {
+          console.warn('[BiliDanmakuTTS] 触发看门狗强制复位');
+          finish();
+          window.speechSynthesis.cancel();
+        }, timeoutMs);
+      };
+      armWatchdog(SPEECH_START_TIMEOUT_MS);
+
+      // 朗读开始事件：触发原视频音频 Ducking 衰减
+      u.onstart = () => {
+        if (this.currentUtterance !== u) return;
+        // 按字数估算上限，避免长弹幕被误判为假死
+        armWatchdog(Math.max(7000, 3000 + (item.textToSpeak.length * 400) / u.rate));
+        this.applyDucking(true);
+        if (typeof this.onStart === 'function') {
+          this.onStart(item.textToSpeak);
+        }
       };
 
-      u.onend = cleanup;
-      u.onerror = cleanup;
+      u.onend = finish;
+
+      u.onerror = (err) => {
+        if (this.currentUtterance !== u) return; // 主动取消产生的 interrupted 事件
+        console.warn('[BiliDanmakuTTS] 朗读发生异常:', err.error || err);
+        finish();
+      };
+
       window.speechSynthesis.speak(u);
       if (window.speechSynthesis.paused) {
         window.speechSynthesis.resume();
@@ -595,66 +717,160 @@
     }
 
     applyDucking(duckIn) {
-      if (!this.duckingEnabled || !this.videoEl) return;
-      if (this.duckTimer) clearInterval(this.duckTimer);
+      const video = this.videoEl;
+      if (!video) return;
 
-      const v = this.videoEl;
       if (duckIn) {
-        if (!this.isSpeaking || v.volume > (this.origVol * this.duckingFactor + 0.05)) {
-          this.origVol = v.volume;
-        }
+        if (!this.duckingEnabled) return;
+        this._syncUserVolume(); // 采纳尚未派发 volumechange 事件的用户调节
+      } else if (!this.isDucked || this._syncUserVolume()) {
+        // 未压音，或用户在压音期间已自行设定音量：无需恢复
+        return;
       }
 
-      const startVol = v.volume;
-      const targetVol = duckIn ? Math.max(0.05, this.origVol * this.duckingFactor) : this.origVol;
-      const steps = 10;
-      let step = 0;
-      const delta = (targetVol - startVol) / steps;
+      const original = this.origVol;
+      // 下限 0.05 用于避免完全听不见原声，但不得高于用户自己设定的音量（如静音）
+      const targetVol = duckIn
+        ? Math.min(original, Math.max(0.05, original * this.duckingFactor))
+        : original;
+
+      this._stopFade();
+      const startVol = video.volume;
+      this.isDucked = true;
+      this._lastWrittenVolume = startVol;
+
+      const duration = duckIn ? 120 : 220;
+      const steps = 12;
+      let stepCount = 0;
 
       this.duckTimer = setInterval(() => {
-        step++;
-        v.volume = Math.min(1.0, Math.max(0, startVol + delta * step));
-        if (step >= steps) {
-          clearInterval(this.duckTimer);
-          v.volume = targetVol;
+        if (this._syncUserVolume()) return;
+
+        stepCount++;
+        const nextVol = stepCount >= steps
+          ? targetVol
+          : startVol + ((targetVol - startVol) * stepCount) / steps;
+        this._lastWrittenVolume = Math.min(1.0, Math.max(0, nextVol));
+        video.volume = this._lastWrittenVolume;
+
+        if (stepCount >= steps) {
+          this._stopFade();
+          if (!duckIn) this.isDucked = false;
         }
-      }, 15);
+      }, duration / steps);
+    }
+
+    /**
+     * 更新压音设置，并立即作用于正在进行的朗读
+     */
+    setDucking(enabled, factor) {
+      this.duckingEnabled = enabled;
+      this.duckingFactor = factor;
+      if (this.isDucked && this.isSpeaking) {
+        this.applyDucking(enabled);
+      }
     }
 
     stop() {
-      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-      this.isSpeaking = false;
-      this.applyDucking(false);
+      if (this._finishCurrent) this._finishCurrent();
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
     }
   }
 
   // ==========================================
   // 5. 弹幕拉取器 (DanmakuProvider)
   // ==========================================
-  async function fetchDanmakus() {
-    const match = window.location.pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/i);
-    if (!match) return [];
-    const bvid = match[1];
+  /**
+   * 从当前页面 URL 提取视频标识。
+   * 支持 /video/BV…、/video/av…、/list/…?bvid=…（或 ?oid=）以及番剧 /bangumi/play/ep…、ss…
+   * @returns {{ bvid?: string, aid?: string, epId?: string, seasonId?: string }|null}
+   */
+  function extractVideoId() {
+    const { pathname, search } = window.location;
+    const params = new URLSearchParams(search);
 
-    let cid = window.cid || window.__INITIAL_STATE__?.videoData?.cid;
-    if (!cid) {
-      try {
-        const p = new URLSearchParams(window.location.search).get('p') || 1;
-        const res = await fetch(`https://api.bilibili.com/x/player/pagelist?bvid=${bvid}`);
-        const j = await res.json();
-        if (j && j.data && j.data.length > 0) {
-          const item = j.data.find(it => it.page === parseInt(p, 10)) || j.data[0];
-          cid = item.cid;
-        }
-      } catch (e) {
-        console.warn('[BiliDanmakuTTS] 获取 CID 失败:', e);
-      }
+    const bvid = pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/i)?.[1];
+    if (bvid) return { bvid };
+    const aid = pathname.match(/\/video\/av(\d+)/i)?.[1];
+    if (aid) return { aid };
+
+    const bangumi = pathname.match(/\/bangumi\/play\/(ep|ss)(\d+)/i);
+    if (bangumi) {
+      return bangumi[1].toLowerCase() === 'ep' ? { epId: bangumi[2] } : { seasonId: bangumi[2] };
     }
 
+    if (params.get('bvid')) return { bvid: params.get('bvid') };
+    if (params.get('oid')) return { aid: params.get('oid') };
+    return null;
+  }
+
+  /**
+   * 当前视频的唯一键。仅追踪参数、时间戳等无关 URL 变化时保持不变
+   */
+  function getVideoKey() {
+    const id = extractVideoId();
+    return id ? JSON.stringify([id, extractPageIndex()]) : window.location.pathname;
+  }
+
+  /**
+   * 获取当前分 P 的索引（如 ?p=2）
+   */
+  function extractPageIndex() {
+    const params = new URLSearchParams(window.location.search);
+    const p = params.get('p');
+    return p ? parseInt(p, 10) : 1;
+  }
+
+  /**
+   * 通过官方接口获取当前视频的 CID。
+   * 不读取 window.cid / __INITIAL_STATE__：站内跳转后可能仍是上一个视频的值
+   */
+  async function resolveCid(signal) {
+    const id = extractVideoId();
+    if (!id) return null;
+
+    try {
+      if (id.epId || id.seasonId) return await resolveBangumiCid(id, signal);
+
+      const pageIndex = extractPageIndex();
+      const query = id.bvid ? `bvid=${encodeURIComponent(id.bvid)}` : `aid=${encodeURIComponent(id.aid)}`;
+      const resp = await fetch(`https://api.bilibili.com/x/player/pagelist?${query}`, { signal });
+      const json = await resp.json();
+      if (json && json.code === 0 && Array.isArray(json.data)) {
+        const pageData = json.data.find(item => item.page === pageIndex) || json.data[0];
+        return pageData?.cid || null;
+      }
+    } catch (err) {
+      if (!signal?.aborted) console.warn('[BiliDanmakuTTS] 获取 CID 失败:', err);
+    }
+
+    return null;
+  }
+
+  async function resolveBangumiCid({ epId, seasonId }, signal) {
+    const query = epId ? `ep_id=${epId}` : `season_id=${seasonId}`;
+    const resp = await fetch(`https://api.bilibili.com/pgc/view/web/season?${query}`, { signal });
+    const json = await resp.json();
+    const season = json?.result;
+    if (!season) return null;
+
+    const main = season.episodes || [];
+    if (epId) {
+      const extras = (season.section || []).flatMap(sec => sec.episodes || []);
+      return main.concat(extras).find(ep => String(ep.id) === epId)?.cid || null;
+    }
+    // ss 链接不含具体集数（可能续播到任意一集），仅单集内容可以确定，宁缺勿错
+    return main.length === 1 ? main[0].cid : null;
+  }
+
+  async function fetchDanmakus(signal) {
+    const cid = await resolveCid(signal);
     if (!cid) return [];
 
     try {
-      const res = await fetch(`https://comment.bilibili.com/${cid}.xml`);
+      const res = await fetch(`https://comment.bilibili.com/${cid}.xml`, { signal });
       const xml = await res.text();
       const doc = new DOMParser().parseFromString(xml, 'text/xml');
       const nodes = doc.getElementsByTagName('d');
@@ -669,7 +885,7 @@
       }
       return list.sort((a, b) => a.time - b.time);
     } catch (e) {
-      console.warn('[BiliDanmakuTTS] 解析弹幕 XML 失败:', e);
+      if (!signal?.aborted) console.warn('[BiliDanmakuTTS] 解析弹幕 XML 失败:', e);
       return [];
     }
   }
@@ -1106,12 +1322,12 @@
   });
 
   document.getElementById('bili-tts-duck').onchange = (e) => {
-    tts.duckingEnabled = e.target.checked;
+    tts.setDucking(e.target.checked, tts.duckingFactor);
     updateBiliTTSSettings({ duckingEnabled: e.target.checked });
   };
   document.getElementById('bili-duck-slider').oninput = (e) => {
     const factor = e.target.value / 100;
-    tts.duckingFactor = factor;
+    tts.setDucking(tts.duckingEnabled, factor);
     updateBiliTTSSettings({ duckingFactor: factor });
     document.getElementById('bili-duck-txt').textContent = `压低至 ${e.target.value}%`;
   };
@@ -1228,10 +1444,27 @@
     document.getElementById('bili-stat-filtered').textContent = scheduler.filteredCount;
   }
 
+  let currentVideoKey = null;
+  let connection = null; // 当前视频连接的 AbortController，切换视频时统一解绑监听与请求
+  let tickTimer = null;
+
   function connect() {
+    // 断开上一个视频：解绑监听、取消未完成的请求、清空旧弹幕
+    if (connection) connection.abort();
+    connection = new AbortController();
+    currentVideoKey = getVideoKey();
+    clearInterval(tickTimer);
+    tts.stop();
+    scheduler.load([]);
+    activeVideo = null;
+    attachVideo(connection.signal);
+  }
+
+  function attachVideo(signal) {
+    if (signal.aborted) return;
     const v = document.querySelector('video');
     if (!v) {
-      setTimeout(connect, 600);
+      setTimeout(() => attachVideo(signal), 600);
       return;
     }
     activeVideo = v;
@@ -1260,12 +1493,12 @@
         toast.classList.remove('visible');
         document.getElementById('bili-tts-pulse').style.display = 'none';
       }
-    });
+    }, { signal });
 
     // 监听视频恢复播放事件：对齐最新秒数，零陈旧积攒
     v.addEventListener('play', () => {
       scheduler.onSeek(v.currentTime);
-    });
+    }, { signal });
 
     // 监听视频拖动进度 Seeking / Seeked
     v.addEventListener('seeking', () => {
@@ -1273,9 +1506,12 @@
       tts.stop();
       toast.classList.remove('visible');
       document.getElementById('bili-tts-pulse').style.display = 'none';
-    });
+    }, { signal });
 
-    v.addEventListener('seeked', () => scheduler.onSeek(v.currentTime));
+    v.addEventListener('seeked', () => scheduler.onSeek(v.currentTime), { signal });
+
+    // 播放器在同一节点上换源时进度会归零，需重新对齐
+    v.addEventListener('loadedmetadata', () => scheduler.onSeek(v.currentTime), { signal });
 
     // 用户手势解锁 Web Speech API 音频权限
     const unlockAudio = () => {
@@ -1283,26 +1519,26 @@
       window.removeEventListener('click', unlockAudio);
       window.removeEventListener('keydown', unlockAudio);
     };
-    window.addEventListener('click', unlockAudio, { once: true });
-    window.addEventListener('keydown', unlockAudio, { once: true });
+    window.addEventListener('click', unlockAudio, { once: true, signal });
+    window.addEventListener('keydown', unlockAudio, { once: true, signal });
 
-    fetchDanmakus().then(list => {
+    fetchDanmakus(signal).then(list => {
+      if (signal.aborted) return; // 等待期间已切换到其他视频
       scheduler.load(list);
+      scheduler.onSeek(v.currentTime);
       document.getElementById('bili-stat-total').textContent = list.length;
     });
 
-    setInterval(handleTick, 120);
-    v.removeEventListener('timeupdate', handleTick);
-    v.addEventListener('timeupdate', handleTick);
+    tickTimer = setInterval(handleTick, 120);
+    v.addEventListener('timeupdate', handleTick, { signal });
 
     updateBadge();
   }
 
   // 监听 URL 变化（分 P 或单页切视频）
-  let lastUrl = window.location.href;
   setInterval(() => {
-    if (window.location.href !== lastUrl) {
-      lastUrl = window.location.href;
+    const videoReplaced = activeVideo && !activeVideo.isConnected && document.querySelector('video');
+    if (getVideoKey() !== currentVideoKey || videoReplaced) {
       connect();
     }
   }, 1500);

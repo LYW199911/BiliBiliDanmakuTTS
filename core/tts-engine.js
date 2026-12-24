@@ -3,6 +3,10 @@
  * 核心职责：封装 Web Speech API，并在朗读时实现平滑的“原声衰减，读毕恢复”音频混音效果。
  */
 
+// 压音期间，与引擎写入值相差超过此幅度才视为用户手动调节（容忍播放器自身的取整）
+const VOLUME_TOLERANCE = 0.02;
+const SPEECH_START_TIMEOUT_MS = 5000;
+
 class TTSEngine {
   constructor(options = {}) {
     this.options = Object.assign({
@@ -17,10 +21,13 @@ class TTSEngine {
       autoFollowVideoVolume: true // 是否默认跟随 B 站播放器音量
     }, options);
 
-    this.isSpeaking = false;
+    this.isSpeaking = false;         // 从提交发音请求起即为 true，而非等到真正出声
     this.currentUtterance = null;
+    this._finishCurrent = null;      // 结束当前朗读并清理其定时器
     this.videoElement = null;
-    this.originalVideoVolume = 1.0;
+    this.originalVideoVolume = 1.0;  // 用户设定的真实音量，绝不从压音/淡入淡出的中间值读取
+    this.isDucked = false;           // 从开始压低到完全恢复期间为 true
+    this._lastWrittenVolume = null;  // 引擎最近一次写入的音量，用于区分用户操作
     this.duckingTimer = null;
     this.availableVoices = [];
     this.onSpeechStart = null;
@@ -67,8 +74,15 @@ class TTSEngine {
   }
 
   setVideoElement(videoEl) {
-    if (this.videoElement && this._onVideoVolChangeHandler) {
+    if (this.videoElement === videoEl) return;
+
+    if (this.videoElement) {
       this.videoElement.removeEventListener('volumechange', this._onVideoVolChangeHandler);
+      this._stopFade();
+      if (this.isDucked) {
+        this.videoElement.volume = this.originalVideoVolume;
+        this.isDucked = false;
+      }
     }
 
     this.videoElement = videoEl;
@@ -76,17 +90,35 @@ class TTSEngine {
       this.originalVideoVolume = videoEl.volume;
 
       // 实时监听 B 站原生播放器音量滑块变化
-      this._onVideoVolChangeHandler = () => {
-        // 排除朗读压音期间的虚假变化，只记录用户在 B 站播放器上真实调整的原音量
-        if (!this.isSpeaking) {
-          this.originalVideoVolume = videoEl.volume;
-          if (typeof this.onVideoVolumeChange === 'function') {
-            this.onVideoVolumeChange(this.originalVideoVolume);
-          }
-        }
-      };
+      this._onVideoVolChangeHandler = () => this._syncUserVolume();
       videoEl.addEventListener('volumechange', this._onVideoVolChangeHandler);
     }
+  }
+
+  /**
+   * 若当前音量是用户调出来的，则采纳为新的原音量。
+   * 压音期间用户的调节同样生效：以其听到的音量为准，并停止正在进行的淡入淡出。
+   * @returns {boolean} 压音期间是否检测到用户调节
+   */
+  _syncUserVolume() {
+    const current = this.videoElement.volume;
+    if (this.isDucked && Math.abs(current - this._lastWrittenVolume) <= VOLUME_TOLERANCE) {
+      return false;
+    }
+
+    const changedWhileDucked = this.isDucked;
+    this._stopFade();
+    this.isDucked = false;
+    this.originalVideoVolume = current;
+    if (typeof this.onVideoVolumeChange === 'function') {
+      this.onVideoVolumeChange(current);
+    }
+    return changedWhileDucked;
+  }
+
+  _stopFade() {
+    clearInterval(this.duckingTimer);
+    this.duckingTimer = null;
   }
 
   /**
@@ -113,13 +145,15 @@ class TTSEngine {
         window.speechSynthesis.resume();
       }
 
-      // 仅在已有发音且正在说话时才取消，避免 Chromium 连环 cancel 导致的静音 Bug
-      if (this.isSpeaking && window.speechSynthesis.speaking) {
+      // 仅在已有朗读任务时才取消，避免 Chromium 连环 cancel 导致的静音 Bug
+      if (this._finishCurrent) {
+        this._finishCurrent();
         window.speechSynthesis.cancel();
       }
 
       const utterance = new SpeechSynthesisUtterance(text);
       this.currentUtterance = utterance; // 强引用防止垃圾回收导致的中断 Bug
+      this.isSpeaking = true; // 立即占用：云端音色出声前有延迟，期间不能再提交新的朗读
 
       // 强制设置语言为中文 zh-CN，防止非中文系统下默认使用英文/日语音色报错或静音
       utterance.lang = 'zh-CN';
@@ -166,43 +200,53 @@ class TTSEngine {
         }
       }, 2500);
 
-      // 朗读开始事件：触发原视频音频 Ducking 衰减
-      utterance.onstart = () => {
-        this.isSpeaking = true;
-        this.applyDucking(true);
-        if (typeof this.onSpeechStart === 'function') {
-          this.onSpeechStart(text);
-        }
-      };
+      let watchdogTimer = null;
 
-      // 朗读结束或错误事件：恢复原视频音量
-      const cleanup = () => {
+      // 结束本条朗读：恢复原视频音量。每条只执行一次，迟到的事件不会影响后续朗读
+      const finish = () => {
+        if (this.currentUtterance !== utterance) return;
         clearInterval(keepAliveTimer);
+        clearTimeout(watchdogTimer);
         this.isSpeaking = false;
         this.currentUtterance = null;
+        this._finishCurrent = null;
         this.applyDucking(false);
         if (typeof this.onSpeechEnd === 'function') {
           this.onSpeechEnd();
         }
         resolve();
       };
+      this._finishCurrent = finish;
 
-      utterance.onend = () => {
-        cleanup();
+      // 浏览器防假死看门狗：超时仍未出声或未结束则强制复位，并取消残留发音以免堆积
+      const armWatchdog = (timeoutMs) => {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = setTimeout(() => {
+          console.warn('[TTSEngine] 触发看门狗强制复位');
+          finish();
+          window.speechSynthesis.cancel();
+        }, timeoutMs);
       };
+      armWatchdog(SPEECH_START_TIMEOUT_MS);
+
+      // 朗读开始事件：触发原视频音频 Ducking 衰减
+      utterance.onstart = () => {
+        if (this.currentUtterance !== utterance) return;
+        // 按字数估算上限，避免长弹幕被误判为假死
+        armWatchdog(Math.max(7000, 3000 + (text.length * 400) / utterance.rate));
+        this.applyDucking(true);
+        if (typeof this.onSpeechStart === 'function') {
+          this.onSpeechStart(text);
+        }
+      };
+
+      utterance.onend = finish;
 
       utterance.onerror = (err) => {
+        if (this.currentUtterance !== utterance) return; // 主动取消产生的 interrupted 事件
         console.warn('[TTSEngine] 朗读发生异常:', err.error || err);
-        cleanup();
+        finish();
       };
-
-      // 浏览器防假死看门狗：如果 7 秒后仍未触发 onend，强制复位
-      setTimeout(() => {
-        if (this.currentUtterance === utterance && this.isSpeaking) {
-          console.warn('[TTSEngine] 触发看门狗强制复位');
-          cleanup();
-        }
-      }, 7000);
 
       window.speechSynthesis.speak(utterance);
 
@@ -218,54 +262,65 @@ class TTSEngine {
    * @param {boolean} duckIn true: 压低视频音量, false: 恢复原音量
    */
   applyDucking(duckIn) {
-    if (!this.options.duckingEnabled || !this.videoElement) return;
-
-    if (this.duckingTimer) {
-      clearInterval(this.duckingTimer);
-      this.duckingTimer = null;
-    }
-
     const video = this.videoElement;
-    if (!duckIn) {
-      // 若原音量本身就是 0 (静音)，不需要恢复
-      if (this.originalVideoVolume <= 0.05) return;
-    } else {
-      // 记录用户当前设置的原音量（排除被压音状态）
-      if (!this.isSpeaking || video.volume > (this.originalVideoVolume * this.options.duckingFactor + 0.05)) {
-        this.originalVideoVolume = video.volume;
-      }
+    if (!video) return;
+
+    if (duckIn) {
+      if (!this.options.duckingEnabled) return;
+      this._syncUserVolume(); // 采纳尚未派发 volumechange 事件的用户调节
+    } else if (!this.isDucked || this._syncUserVolume()) {
+      // 未压音，或用户在压音期间已自行设定音量：无需恢复
+      return;
     }
 
+    const original = this.originalVideoVolume;
+    // 下限 0.05 用于避免完全听不见原声，但不得高于用户自己设定的音量（如静音）
+    const targetVol = duckIn
+      ? Math.min(original, Math.max(0.05, original * this.options.duckingFactor))
+      : original;
+
+    this._stopFade();
     const startVol = video.volume;
-    const targetVol = duckIn 
-      ? Math.max(0.05, this.originalVideoVolume * this.options.duckingFactor)
-      : this.originalVideoVolume;
+    this.isDucked = true;
+    this._lastWrittenVolume = startVol;
 
     const duration = duckIn ? this.options.duckingFadeInMs : this.options.duckingFadeOutMs;
     const steps = 12;
-    const stepInterval = duration / steps;
-    const volDelta = (targetVol - startVol) / steps;
     let stepCount = 0;
 
     this.duckingTimer = setInterval(() => {
+      if (this._syncUserVolume()) return;
+
       stepCount++;
-      const nextVol = startVol + volDelta * stepCount;
-      video.volume = Math.min(1.0, Math.max(0, nextVol));
+      const nextVol = stepCount >= steps
+        ? targetVol
+        : startVol + ((targetVol - startVol) * stepCount) / steps;
+      this._lastWrittenVolume = Math.min(1.0, Math.max(0, nextVol));
+      video.volume = this._lastWrittenVolume;
 
       if (stepCount >= steps) {
-        clearInterval(this.duckingTimer);
-        this.duckingTimer = null;
-        video.volume = targetVol;
+        this._stopFade();
+        if (!duckIn) this.isDucked = false;
       }
-    }, stepInterval);
+    }, duration / steps);
+  }
+
+  /**
+   * 更新压音设置，并立即作用于正在进行的朗读
+   */
+  setDucking(enabled, factor) {
+    this.options.duckingEnabled = enabled;
+    this.options.duckingFactor = factor;
+    if (this.isDucked && this.isSpeaking) {
+      this.applyDucking(enabled);
+    }
   }
 
   stop() {
+    if (this._finishCurrent) this._finishCurrent();
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
-    this.isSpeaking = false;
-    this.applyDucking(false);
   }
 }
 

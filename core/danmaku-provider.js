@@ -1,12 +1,11 @@
 /**
  * BiliDanmakuTTS - 弹幕数据提供者 (Danmaku Provider)
- * 核心职责：自动识别当前视频的 BV 号与 CID，通过官方 XML 接口全量抓取弹幕，
+ * 核心职责：自动识别当前视频（含番剧、播放列表）的 CID，通过官方 XML 接口全量抓取弹幕，
  * 同时挂载 DOM MutationObserver 作为实时备用源。
  */
 
 class DanmakuProvider {
   constructor() {
-    this.currentBvid = null;
     this.currentCid = null;
     this.cachedList = [];
     this.domObserver = null;
@@ -14,11 +13,35 @@ class DanmakuProvider {
   }
 
   /**
-   * 从当前页面 URL 或 DOM 提取 BVID
+   * 从当前页面 URL 提取视频标识。
+   * 支持 /video/BV…、/video/av…、/list/…?bvid=…（或 ?oid=）以及番剧 /bangumi/play/ep…、ss…
+   * @returns {{ bvid?: string, aid?: string, epId?: string, seasonId?: string }|null}
    */
-  extractBvid() {
-    const match = window.location.pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/i);
-    return match ? match[1] : null;
+  extractVideoId() {
+    const { pathname, search } = window.location;
+    const params = new URLSearchParams(search);
+
+    const bvid = pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/i)?.[1];
+    if (bvid) return { bvid };
+    const aid = pathname.match(/\/video\/av(\d+)/i)?.[1];
+    if (aid) return { aid };
+
+    const bangumi = pathname.match(/\/bangumi\/play\/(ep|ss)(\d+)/i);
+    if (bangumi) {
+      return bangumi[1].toLowerCase() === 'ep' ? { epId: bangumi[2] } : { seasonId: bangumi[2] };
+    }
+
+    if (params.get('bvid')) return { bvid: params.get('bvid') };
+    if (params.get('oid')) return { aid: params.get('oid') };
+    return null;
+  }
+
+  /**
+   * 当前视频的唯一键。仅追踪参数、时间戳等无关 URL 变化时保持不变
+   */
+  getVideoKey() {
+    const id = this.extractVideoId();
+    return id ? JSON.stringify([id, this.extractPageIndex()]) : window.location.pathname;
   }
 
   /**
@@ -31,59 +54,68 @@ class DanmakuProvider {
   }
 
   /**
-   * 自动探测并获取当前视频的 CID
+   * 通过官方接口获取当前视频的 CID。
+   * 不读取 window.cid / __INITIAL_STATE__：扩展的隔离环境访问不到，且站内跳转后可能仍是上一个视频的值
    */
-  async resolveCid() {
-    // 方案 A: 尝试直接从全局变量读取
-    if (window.cid && typeof window.cid === 'number') {
-      return window.cid;
-    }
-    if (window.__INITIAL_STATE__?.videoData?.cid) {
-      return window.__INITIAL_STATE__.videoData.cid;
-    }
-
-    // 方案 B: 通过 bvid 请求官方 pagelist 接口获取精确 cid
-    const bvid = this.extractBvid();
-    if (!bvid) return null;
+  async resolveCid(signal) {
+    const id = this.extractVideoId();
+    if (!id) return null;
 
     try {
+      if (id.epId || id.seasonId) return await this.resolveBangumiCid(id, signal);
+
       const pageIndex = this.extractPageIndex();
-      const resp = await fetch(`https://api.bilibili.com/x/player/pagelist?bvid=${bvid}`);
+      const query = id.bvid ? `bvid=${encodeURIComponent(id.bvid)}` : `aid=${encodeURIComponent(id.aid)}`;
+      const resp = await fetch(`https://api.bilibili.com/x/player/pagelist?${query}`, { signal });
       const json = await resp.json();
       if (json && json.code === 0 && Array.isArray(json.data)) {
         const pageData = json.data.find(item => item.page === pageIndex) || json.data[0];
-        if (pageData && pageData.cid) {
-          return pageData.cid;
-        }
+        return pageData?.cid || null;
       }
     } catch (err) {
-      console.warn('[DanmakuProvider] 获取 pagelist 失败:', err);
+      if (!signal?.aborted) console.warn('[DanmakuProvider] 获取 CID 失败:', err);
     }
 
     return null;
   }
 
+  async resolveBangumiCid({ epId, seasonId }, signal) {
+    const query = epId ? `ep_id=${epId}` : `season_id=${seasonId}`;
+    const resp = await fetch(`https://api.bilibili.com/pgc/view/web/season?${query}`, { signal });
+    const json = await resp.json();
+    const season = json?.result;
+    if (!season) return null;
+
+    const main = season.episodes || [];
+    if (epId) {
+      const extras = (season.section || []).flatMap(sec => sec.episodes || []);
+      return main.concat(extras).find(ep => String(ep.id) === epId)?.cid || null;
+    }
+    // ss 链接不含具体集数（可能续播到任意一集），仅单集内容可以确定，宁缺勿错
+    return main.length === 1 ? main[0].cid : null;
+  }
+
   /**
    * 抓取当前视频的全量 XML 弹幕并解析
+   * @param {AbortSignal} [signal] 切换视频时用于取消请求
    * @returns {Promise<Array<{ id: string, time: number, text: string }>>}
    */
-  async fetchAllDanmakus() {
-    const bvid = this.extractBvid();
-    const cid = await this.resolveCid();
+  async fetchAllDanmakus(signal) {
+    const cid = await this.resolveCid(signal);
+    if (signal?.aborted) return [];
 
     if (!cid) {
       console.warn('[DanmakuProvider] 未能获取到当前视频的 CID，无法拉取弹幕');
       return [];
     }
 
-    this.currentBvid = bvid;
     this.currentCid = cid;
 
-    console.log(`[DanmakuProvider] 开始拉取弹幕: BVID=${bvid}, CID=${cid}`);
+    console.log(`[DanmakuProvider] 开始拉取弹幕: CID=${cid}`);
 
     try {
       const url = `https://comment.bilibili.com/${cid}.xml`;
-      const resp = await fetch(url);
+      const resp = await fetch(url, { signal });
       const xmlText = await resp.text();
 
       const parser = new DOMParser();
@@ -118,7 +150,7 @@ class DanmakuProvider {
       console.log(`[DanmakuProvider] 弹幕加载成功，共解析出 ${danmakus.length} 条弹幕`);
       return danmakus;
     } catch (err) {
-      console.error('[DanmakuProvider] 拉取 XML 弹幕异常:', err);
+      if (!signal?.aborted) console.error('[DanmakuProvider] 拉取 XML 弹幕异常:', err);
       return [];
     }
   }

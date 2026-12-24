@@ -44,41 +44,59 @@ class DanmakuScheduler {
     const trimmed = dm.text.trim();
     if (!trimmed) return;
 
-    // 避免近期重复弹幕
-    const isDuplicate = this.pendingQueue.some(item => item.id === dm.id) ||
-      this.danmakuList.some(item => Math.abs(item.time - dm.time) < 0.6 && item.text === trimmed);
-    if (isDuplicate) return;
-
-    this.danmakuList.push({ id: dm.id, time: dm.time, text: trimmed });
-
-    const { cleanText, isJunk } = normalizeDanmaku(trimmed);
-    if (isJunk || !cleanText) {
-      this.filteredCount++;
-      return;
+    // 避免近期重复弹幕（列表有序，只需检查前后 0.6 秒）
+    for (let i = this.lowerBound(dm.time - 0.6); i < this.danmakuList.length; i++) {
+      const item = this.danmakuList[i];
+      if (item.time > dm.time + 0.6) break;
+      if (item.text === trimmed) return;
     }
 
-    let priority = 10;
-    if (cleanText.includes('高能') || cleanText.includes('泪目') || cleanText.includes('双厨') || cleanText.includes('神作')) {
-      priority += 25;
-    }
-    if (cleanText.length >= 4 && cleanText.length <= 16) {
-      priority += 8;
-    } else if (cleanText.length > 25) {
-      priority -= 15;
-    }
+    // 按时间有序插入，保证游标与二分查找始终有效
+    const realtimeItem = { id: dm.id, time: dm.time, text: trimmed };
+    const insertAt = this.lowerBound(dm.time);
+    this.danmakuList.splice(insertAt, 0, realtimeItem);
 
-    if (priority >= this.options.minPriorityToSpeak) {
-      this.pendingQueue.push({
-        id: dm.id,
-        textToSpeak: cleanText,
-        priority: priority,
-        targetTime: dm.time,
-        rate: this.options.baseSpeechRate
-      });
-      this.pendingQueue.sort((a, b) => b.priority - a.priority);
-    } else {
-      this.filteredCount++;
+    // 插在游标之后：留给 tick 正常读取；否则由这里直接入队并让游标越过它，避免读两遍
+    if (insertAt > this.currentIndex) return;
+    this.currentIndex++;
+    this.enqueue(this.processBatch([realtimeItem]), dm.time);
+  }
+
+  /**
+   * 二分查找首个 time >= 指定秒数的弹幕下标（不存在则返回列表长度）
+   */
+  lowerBound(time) {
+    let low = 0;
+    let high = this.danmakuList.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (this.danmakuList[mid].time >= time) {
+        high = mid;
+      } else {
+        low = mid + 1;
+      }
     }
+    return low;
+  }
+
+  /**
+   * 将打分后的弹幕并入待读队列：时效优先、高能优先，最多保留 2 条
+   */
+  enqueue(items, currentTime) {
+    // 阈值为 0 即“全部朗读”，此时长句惩罚只影响排序，不应导致被过滤
+    const threshold = this.options.minPriorityToSpeak;
+    const validItems = items.filter(item => threshold <= 0 || item.priority >= threshold);
+    this.filteredCount += items.length - validItems.length;
+    // 没有新的有效弹幕时，保留此前仍在时效期内的待读项
+    if (validItems.length === 0) return;
+
+    // 【时效优先与队列覆盖】有新弹幕到达时，淘汰落后当前时间 0.8s 以上的陈旧待读项
+    const kept = this.pendingQueue.filter(item => (currentTime - item.targetTime) <= 0.8);
+    this.filteredCount += this.pendingQueue.length - kept.length;
+
+    // 按优先级降序排序（高能优先），并限制队列长度，杜绝多句连读造成的严重时延
+    this.pendingQueue = kept.concat(validItems).sort((a, b) => b.priority - a.priority);
+    this.filteredCount += this.pendingQueue.splice(2).length;
   }
 
   /**
@@ -87,21 +105,7 @@ class DanmakuScheduler {
    */
   onSeek(currentVideoTimeSeconds) {
     this.pendingQueue = [];
-    // 二分查找或快速定位到 currentVideoTimeSeconds 附近
-    let low = 0;
-    let high = this.danmakuList.length - 1;
-    let targetIdx = this.danmakuList.length;
-
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      if (this.danmakuList[mid].time >= currentVideoTimeSeconds - 0.2) {
-        targetIdx = mid;
-        high = mid - 1;
-      } else {
-        low = mid + 1;
-      }
-    }
-    this.currentIndex = targetIdx;
+    this.currentIndex = this.lowerBound(currentVideoTimeSeconds - 0.2);
   }
 
   /**
@@ -141,37 +145,7 @@ class DanmakuScheduler {
 
     // 3. 对批次内的弹幕做清洗、聚合折叠与优先级打分
     if (batch.length > 0) {
-      const processedItems = this.processBatch(batch, currentTime);
-      const validItems = processedItems.filter(item => item.priority >= this.options.minPriorityToSpeak);
-
-      // 【核心改进：时效优先与队列覆盖】
-      // 如果当前秒数有新的有效弹幕到达，用户想听当前秒数的内容：
-      // 立即淘汰此前积攒的落后于当前时间 0.8s 以上的陈旧待读项！
-      if (validItems.length > 0) {
-        const kept = [];
-        for (const item of this.pendingQueue) {
-          if ((currentTime - item.targetTime) <= 0.8) {
-            kept.push(item);
-          } else {
-            this.filteredCount++;
-          }
-        }
-        this.pendingQueue = kept.concat(validItems);
-      } else {
-        // 若当前秒数没有新弹幕（比如第5秒原本无弹幕），则保留此前仍在时效期内的待读项
-        for (const item of processedItems) {
-          this.filteredCount++;
-        }
-      }
-
-      // 队列按优先级降序排序（高能优先）
-      this.pendingQueue.sort((a, b) => b.priority - a.priority);
-
-      // 限制队列最大长度不超过 2 条，彻底杜绝多句连读造成的 5~10 秒严重时延
-      if (this.pendingQueue.length > 2) {
-        const discarded = this.pendingQueue.splice(2);
-        this.filteredCount += discarded.length;
-      }
+      this.enqueue(this.processBatch(batch), currentTime);
     }
 
     // 4. 若 TTS 空闲且队列中有任务，出队最高优先级项返回
@@ -198,7 +172,7 @@ class DanmakuScheduler {
   /**
    * 批次处理：去重、折叠、梗翻译、打分
    */
-  processBatch(batch, currentTime) {
+  processBatch(batch) {
     const textGroupMap = new Map();
 
     for (const d of batch) {
