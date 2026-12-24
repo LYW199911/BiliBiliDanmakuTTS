@@ -46,6 +46,9 @@ function getBiliTTSSettings() {
     }
   } catch (e) {}
 
+  // 旧版油猴脚本用 'high' 表示仅高能模式
+  if (s.filterMode === 'high') s.filterMode = 'highlight';
+
   return s;
 }
 
@@ -76,6 +79,11 @@ if (typeof window !== 'undefined') {
     update: updateBiliTTSSettings,
     DEFAULT: DEFAULT_BILI_TTS_SETTINGS
   };
+}
+
+// 扩展版读取 manifest；油猴版由构建脚本注入 BILI_TTS_VERSION
+function getVersion() {
+  return typeof BILI_TTS_VERSION !== 'undefined' ? BILI_TTS_VERSION : chrome.runtime.getManifest().version;
 }
 
 class FloatingPanel {
@@ -171,7 +179,7 @@ class FloatingPanel {
         <div class="bili-tts-card-header">
           <div class="bili-tts-card-title">
             <span>息屏听弹幕助手</span>
-            <span class="bili-tts-version-badge">v1.0.3</span>
+            <span class="bili-tts-version-badge">v${getVersion()}</span>
           </div>
           <button class="bili-tts-close-btn" id="bili-tts-close" title="关闭 (点击外部任意处也可关闭)">✕</button>
         </div>
@@ -744,6 +752,11 @@ class FloatingPanel {
     const select = document.getElementById('bili-tts-voice-select');
     if (!select || !voices || voices.length === 0) return;
 
+    // 列表没有变化时不重建，避免打断用户正在进行的选择
+    const signature = voices.map(v => `${v.name}|${v.lang}`).join('\n');
+    if (signature === this._voicesSignature) return;
+    this._voicesSignature = signature;
+
     select.innerHTML = '<option value="">默认优选中文音色</option>';
     voices.forEach(v => {
       const opt = document.createElement('option');
@@ -753,7 +766,7 @@ class FloatingPanel {
     });
 
     // 恢复记忆的音色选择
-    if (this.selectedVoiceName) {
+    if (voices.some(v => v.name === this.selectedVoiceName)) {
       select.value = this.selectedVoiceName;
     }
   }

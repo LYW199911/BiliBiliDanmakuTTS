@@ -1,14 +1,14 @@
 # Chrome Web Store 发布与审查通关指南 (CWS Submission Guide)
 
-本指南为 **BiliDanmakuTTS (v1.0.3)** 发布到 Google Chrome 网上应用店（Chrome Web Store Developer Dashboard）准备了全套现成的表单文案、权限审查申明与上传物料。
+本指南为 **BiliDanmakuTTS (v1.0.4)** 发布到 Google Chrome 网上应用店（Chrome Web Store Developer Dashboard）准备了全套现成的表单文案、权限审查申明与上传物料。
 
 ---
 
 ## 一、 打包文件与宣传物料位置
 
 * **扩展上传安装包 (ZIP)**：  
-  [`dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip)  
-  *(已严格遵循 Manifest V3 规范，移除了冗余脚本与说明，体积仅约 35KB，解压即是根目录)*
+  [`dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip)  
+  *(已严格遵循 Manifest V3 规范，移除了冗余脚本与说明，体积仅约 40KB，解压即是根目录)*
 
 * **商店图标 (Store Icon)**：  
   [`icons/icon128.png`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/icons/icon128.png) (128 x 128 px)
@@ -76,7 +76,8 @@
 在任意 B 站视频播放页面按下快捷键：Alt + D，一秒快速开启或静音！
 
 【隐私与安全保障】
-- 100% 本地离线运行：代码不含任何远程加载逻辑（Strict Manifest V3）；
+- 弹幕过滤与调度均在本地完成，代码不含任何远程加载逻辑（Strict Manifest V3）；
+- 语音由浏览器合成；若使用在线音色，浏览器会将朗读的弹幕文字发送给语音服务商，可在面板中改选本地音色；
 - 零数据收集：无任何后台追踪、数据埋点或第三方分析；
 - 开源透明：欢迎在 GitHub 审查完整源代码 (https://github.com/LYW199911/BiliBiliDanmakuTTS)。
 ```
@@ -118,7 +119,7 @@
 1. 登录 **[Chrome 应用商店开发者信息中心 (Chrome Web Store Developer Dashboard)](https://chrome.google.com/webstore/devconsole)**；
 2. 如果是首次发布，需支付 Google 官方收取的 **$5 美元一次性开发者注册费**；
 3. 点击右上角 **“新建项” (New Item)**；
-4. 上传本扩展包：`dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip`；
+4. 上传本扩展包：`dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip`；
 5. 依次上传 `promo/` 目录中的小宣传图、大宣传图以及 2 张功能截图；
 6. 填入上述第二、三部分准备好的标题、文案、单一用途说明及权限理由；
 7. 填入隐私政策网址：`https://github.com/LYW199911/BiliBiliDanmakuTTS/blob/main/PRIVACY_POLICY.md`；

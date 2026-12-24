@@ -35,11 +35,7 @@ const SLANG_MAP = {
   "FLAG": "立旗",
   "CG": "动画",
   
-  // 数字梗与谐音
-  "233": "哈哈",
-  "2333": "哈哈哈哈",
-  "23333": "哈哈哈哈",
-  "233333": "全屏哈哈",
+  // 数字梗与谐音（233 / 哈哈 / 草 / 问号 等刷屏类由 SPAM_FAMILIES 统一归一化）
   "666": "溜溜溜",
   "6666": "太溜了",
   "66666": "太强了",
@@ -49,7 +45,6 @@ const SLANG_MAP = {
   "5555": "呜呜呜",
   
   // 经典社区梗
-  "草": "好生草",
   "生草": "生草",
   "下饭": "这也太下饭了",
   "泪目": "泪目",
@@ -81,6 +76,47 @@ const JUNK_PATTERNS = [
   /^(233+|666+|哈+|啊+|草+|卧槽+|牛逼+|牛批+|哈哈哈+)$/ // 超长单字复读
 ];
 
+// 刷屏类弹幕：不论长短都归一到同一个词，便于调度器跨条聚合计数
+const SPAM_FAMILIES = [
+  [/^[?？]+$/, '问号'],
+  [/^(233+|哈+)$/, '哈哈'],
+  [/^(草|好草)+$/, '草']
+];
+
+// 可以安全嵌在句子里替换的中文梗；其余中文词条是整句扩写，只在整条匹配时生效
+const INLINE_CJK_SLANG = ['泰裤辣', '针不戳', '爷青回', '爷青结', '基操勿六'];
+
+// 长词在前，保证 BUSHI 不会被 BUSH 抢先匹配
+const byLengthDesc = (a, b) => b.length - a.length;
+const slangAlternation = (test) => Object.keys(SLANG_MAP).filter(test).sort(byLengthDesc).join('|');
+
+// 字母缩写必须是独立单词（NBA、SPEED 不应命中 NB、ED）
+const INLINE_LATIN_RE = new RegExp(
+  `(^|[^A-Za-z0-9])(${slangAlternation(k => /^[A-Z][A-Z0-9]*$/.test(k))})(?![A-Za-z0-9])`, 'gi');
+// 数字梗要排除真实数量（第666天、999元）
+const INLINE_NUMBER_RE = new RegExp(
+  `(^|[^0-9.第])(233+|${slangAlternation(k => /^[0-9]+$/.test(k))})(?![0-9.%集话期楼天年月日号元块米个次万人分秒章])`, 'g');
+const INLINE_CJK_RE = new RegExp(INLINE_CJK_SLANG.filter(k => SLANG_MAP[k]).join('|') || '(?!)', 'g');
+
+// 拆出首尾标点，使“前方高能！！”也能整条查表
+const EDGE_PUNCT_RE = /^([\s?？!！.~。，、,…]*)(.*?)([\s?？!！.~。，、,…]*)$/s;
+
+function replaceSlang(text) {
+  const [, head, core, tail] = text.match(EDGE_PUNCT_RE);
+  const exact = SLANG_MAP[core.toUpperCase()];
+  if (exact) return head + exact + tail;
+
+  const lookup = (slang) => SLANG_MAP[slang.toUpperCase()] || '哈哈'; // 233+ 不在表中
+  const replaceWord = (match, before, slang) => {
+    // 长句中的缩写歧义较大，仅处理短句
+    return text.length <= slang.length + 4 ? before + lookup(slang) : match;
+  };
+  return text
+    .replace(INLINE_LATIN_RE, replaceWord)
+    .replace(INLINE_NUMBER_RE, replaceWord)
+    .replace(INLINE_CJK_RE, lookup);
+}
+
 /**
  * 转换与清洗文本
  * @param {string} rawText 原始弹幕文本
@@ -93,41 +129,22 @@ function normalizeDanmaku(rawText) {
 
   let text = rawText.trim();
 
-  // 1. 判断是否属于直接废弃的水弹幕
-  for (const pattern of JUNK_PATTERNS) {
+  // 1. 刷屏类归一化，保留给后续聚合统计
+  for (const [pattern, word] of SPAM_FAMILIES) {
     if (pattern.test(text)) {
-      // 特殊情况：如果是纯“？？？”或者纯“233”，保留归一化用于后续聚合统计，但不作为独立单条长句朗读
-      if (/^[?？]+$/.test(text)) {
-        return { cleanText: '问号', isJunk: false, normalizedText: '问号' };
-      }
-      if (/^233+$/.test(text)) {
-        return { cleanText: '哈哈', isJunk: false, normalizedText: '哈哈' };
-      }
-      if (/^(草|好草)+$/.test(text)) {
-        return { cleanText: '草', isJunk: false, normalizedText: '草' };
-      }
-      return { cleanText: '', isJunk: true, normalizedText: '' };
+      return { cleanText: word, isJunk: false, normalizedText: word };
     }
   }
 
-  // 2. 查表替换梗词
-  const upper = text.toUpperCase();
-  if (SLANG_MAP[upper]) {
-    text = SLANG_MAP[upper];
-  } else {
-    // 检查局部单词替换
-    for (const [slang, replacement] of Object.entries(SLANG_MAP)) {
-      if (text.toUpperCase().includes(slang) && text.length <= slang.length + 4) {
-        text = text.replace(new RegExp(slang, 'gi'), replacement);
-      }
-    }
+  // 2. 水弹幕直接废弃；梗词表里有的词条（666、CP 等）优先于水弹幕规则
+  if (!SLANG_MAP[text.toUpperCase()] && JUNK_PATTERNS.some(pattern => pattern.test(text))) {
+    return { cleanText: '', isJunk: true, normalizedText: '' };
   }
 
-  // 3. 压缩过多的连续感叹号/问号/重叠字（如“哈哈哈哈哈哈哈哈” -> “哈哈哈哈”）
-  text = text.replace(/([哈啊草溜牛])/g, (match, p1, offset, string) => {
-    // 若连续出现超过4次，压缩为2次
-    return match;
-  });
+  // 3. 替换梗词
+  text = replaceSlang(text);
+
+  // 4. 压缩过多的连续重叠字与感叹号/问号
   text = text.replace(/(.)\1{4,}/g, '$1$1'); // 任何字符连续超过4次，压缩为2次
   text = text.replace(/[?？]{2,}/g, '？');
   text = text.replace(/[!！]{2,}/g, '！');

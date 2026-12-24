@@ -32,7 +32,8 @@
   let onlyWhenHidden = settings.onlyWhenHidden;
   let pauseBehavior = settings.pauseBehavior;
   let autoPipEnabled = settings.autoPip;
-  let currentUrl = window.location.href;
+  let currentVideoKey = null;
+  let connection = null; // 当前视频连接的 AbortController，切换视频时统一解绑监听与请求
 
   function updateBadgeState() {
     if (!panel) return;
@@ -122,8 +123,7 @@
         applyAutoPip();
       },
       onDuckingChange: (enabled, factor) => {
-        ttsEngine.options.duckingEnabled = enabled;
-        ttsEngine.options.duckingFactor = factor;
+        ttsEngine.setDucking(enabled, factor);
       },
       onRateChange: (rate) => {
         ttsEngine.options.baseRate = rate;
@@ -168,11 +168,12 @@
       panel.updateVideoVolume(volRatio);
     };
 
-    // 填充声音列表到 UI
-    setTimeout(() => {
-      panel.populateVoices(ttsEngine.availableVoices);
-      updateBadgeState();
-    }, 1000);
+    // 填充声音列表到 UI：音色由浏览器异步加载，何时就绪就何时更新
+    ttsEngine.onVoicesChange = (voices) => panel.populateVoices(voices);
+    panel.populateVoices(ttsEngine.availableVoices);
+    updateBadgeState();
+    // 部分浏览器（如 Safari）不触发 voiceschanged，稍后主动再查一次
+    setTimeout(() => ttsEngine.initVoices(), 1000);
 
     // 3. 绑定发音事件与浮层 Toast
     ttsEngine.onSpeechStart = (spokenText) => {
@@ -208,8 +209,8 @@
 
     // 6. 监听 URL / 视频切换（B 站单页面应用切换视频 P）
     setInterval(() => {
-      if (window.location.href !== currentUrl) {
-        currentUrl = window.location.href;
+      const videoReplaced = videoEl && !videoEl.isConnected && document.querySelector('video');
+      if (provider.getVideoKey() !== currentVideoKey || videoReplaced) {
         console.log('[BiliDanmakuTTS] 检测到页面跳转，重新载入弹幕...');
         locateVideoAndStart();
       }
@@ -227,10 +228,25 @@
   }
 
   function locateVideoAndStart() {
+    // 断开上一个视频：解绑监听、取消未完成的请求、清空旧弹幕
+    if (connection) connection.abort();
+    connection = new AbortController();
+    const { signal } = connection;
+    currentVideoKey = provider.getVideoKey();
+    clearInterval(tickTimer);
+    provider.detachDomObserver();
+    ttsEngine.stop();
+    scheduler.publicLoad([]);
+    videoEl = null;
+
     let attempts = 0;
     const maxAttempts = 30;
 
     const interval = setInterval(async () => {
+      if (signal.aborted) {
+        clearInterval(interval);
+        return;
+      }
       attempts++;
       const video = document.querySelector('video');
 
@@ -273,27 +289,34 @@
             ttsEngine.stop();
             panel.hideToast();
           }
-        });
+        }, { signal });
 
         // 监听视频恢复播放事件：对齐最新秒数，零陈旧积攒
         video.addEventListener('play', () => {
           scheduler.onSeek(video.currentTime);
-        });
+        }, { signal });
 
         // 监听视频进度拖动 Seeking / Seeked
         video.addEventListener('seeking', () => {
           scheduler.clearQueue();
           ttsEngine.stop();
           panel.hideToast();
-        });
+        }, { signal });
 
         video.addEventListener('seeked', () => {
           scheduler.onSeek(video.currentTime);
-        });
+        }, { signal });
+
+        // 播放器在同一节点上换源时进度会归零，需重新对齐
+        video.addEventListener('loadedmetadata', () => {
+          scheduler.onSeek(video.currentTime);
+        }, { signal });
 
         // 加载全量弹幕
-        const danmakus = await provider.fetchAllDanmakus();
+        const danmakus = await provider.fetchAllDanmakus(signal);
+        if (signal.aborted) return; // 等待期间已切换到其他视频
         scheduler.publicLoad(danmakus);
+        scheduler.onSeek(video.currentTime);
         panel.updateStats(scheduler.getStats());
 
         // 挂载 DOM 实时监听备用（追加模式，不破坏已有队列与游标）
@@ -314,11 +337,11 @@
           window.removeEventListener('click', unlockAudio);
           window.removeEventListener('keydown', unlockAudio);
         };
-        window.addEventListener('click', unlockAudio);
-        window.addEventListener('keydown', unlockAudio);
+        window.addEventListener('click', unlockAudio, { signal });
+        window.addEventListener('keydown', unlockAudio, { signal });
 
         // 启动时钟脉冲 Tick
-        startTickLoop();
+        startTickLoop(signal);
       } else if (attempts >= maxAttempts) {
         clearInterval(interval);
         console.warn('[BiliDanmakuTTS] 未能及时找到播放器视频节点');
@@ -350,15 +373,14 @@
     }
   }
 
-  function startTickLoop() {
-    if (tickTimer) clearInterval(tickTimer);
+  function startTickLoop(signal) {
+    clearInterval(tickTimer);
 
     // 1. 高频定时器
     tickTimer = setInterval(handleTick, 120);
 
     // 2. 视频原生 timeupdate 事件驱动（确保在切换到后台其他 Tab 时不受浏览器定时器限频影响）
-    videoEl.removeEventListener('timeupdate', handleTick);
-    videoEl.addEventListener('timeupdate', handleTick);
+    videoEl.addEventListener('timeupdate', handleTick, { signal });
 
     updateBadgeState();
   }

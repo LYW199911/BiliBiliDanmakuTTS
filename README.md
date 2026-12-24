@@ -9,7 +9,7 @@
 1. **智能梗词库与网络缩写翻译**：
    - `AWSL` $\rightarrow$ “啊我死了”
    - `YYDS` $\rightarrow$ “永远的神”
-   - `2333` $\rightarrow$ “哈哈哈哈”
+   - `2333` $\rightarrow$ “哈哈”（多条同刷时聚合播报）
    - `草 / 下饭 / 泪目 / 前方高能 / 双厨狂喜` 针对听觉习惯特殊加权与优化。
 2. **多重复读折叠与趣味播报**：
    - 当多个人在短时间内刷 `？？？` 时，自动聚合播报：“全屏问号”。
@@ -59,5 +59,20 @@ BiliDanmakuTTS-Extension/
 ├── ui/
 │   ├── floating-panel.js      # 拟物化交互悬浮胶囊与控制卡片
 │   └── floating-panel.css     # 毛玻璃与 B 站粉白动效样式
-└── bilibili-danmaku-tts.user.js # 单文件全功能 Userscript 版
+├── scripts/
+│   └── build-userscript.js    # 从扩展源码生成油猴脚本
+├── tests/                     # 核心逻辑单元测试
+└── bilibili-danmaku-tts.user.js # 单文件全功能 Userscript 版（自动生成，请勿直接修改）
+```
+
+扩展版与油猴版共用 `core/`、`ui/`、`content.js` 同一套源码，版本号和匹配规则以 `manifest.json` 为准。改动后重新生成油猴脚本（需 Node.js 18+，无需安装依赖）：
+
+```bash
+node scripts/build-userscript.js
+```
+
+运行测试（会检查油猴脚本是否已同步）：
+
+```bash
+node --test tests/*.test.js
 ```
