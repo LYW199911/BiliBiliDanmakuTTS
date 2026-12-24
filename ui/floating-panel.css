@@ -91,6 +91,11 @@
   font-size: 11px;
 }
 
+.bili-tts-pill.disabled {
+  background: #F1F2F3;
+  border-color: #D0D3D6;
+}
+
 .bili-tts-pill.disabled .bili-tts-pill-icon {
   background: #9499A0;
 }

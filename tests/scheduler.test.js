@@ -51,6 +51,12 @@ test('哈哈哈刷屏会聚合播报', () => {
   assert.equal(scheduler.tick(1, false).textToSpeak, '弹幕全都在哈哈');
 });
 
+test('弹幕密集时提速，但不会低于用户设定的语速', () => {
+  const list = [[1, '第一条弹幕内容'], [1, '第二条弹幕内容'], [1, '第三条弹幕内容']];
+  assert.equal(create(list, { baseSpeechRate: 1.15 }).tick(1, false).rate, 1.35);
+  assert.equal(create(list, { baseSpeechRate: 1.8 }).tick(1, false).rate, 1.8);
+});
+
 test('全部朗读模式不丢弃长弹幕，智能模式丢弃', () => {
   const long = '这是一条超过二十五个字的长弹幕用来测试全部朗读模式下是否真的会被朗读出来';
   assert.equal(create([[1, long]], { minPriorityToSpeak: 0 }).tick(1, false).textToSpeak, long);

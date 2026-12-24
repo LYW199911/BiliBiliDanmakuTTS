@@ -152,7 +152,8 @@ class DanmakuScheduler {
     if (!isSpeaking && this.pendingQueue.length > 0) {
       const nextItem = this.pendingQueue.shift();
       if (this.pendingQueue.length >= 1) {
-        nextItem.rate = Math.min(this.options.highDensitySpeechRate, 1.8);
+        // 密集时提速；用户自己设定的语速更快时不得反而变慢
+        nextItem.rate = Math.max(nextItem.rate, this.options.highDensitySpeechRate);
       }
       this.spokenCount++;
       this.lastSpokenTime = currentTime;

@@ -59,11 +59,19 @@ BiliDanmakuTTS-Extension/
 ├── ui/
 │   ├── floating-panel.js      # 拟物化交互悬浮胶囊与控制卡片
 │   └── floating-panel.css     # 毛玻璃与 B 站粉白动效样式
+├── scripts/
+│   └── build-userscript.js    # 从扩展源码生成油猴脚本
 ├── tests/                     # 核心逻辑单元测试
-└── bilibili-danmaku-tts.user.js # 单文件全功能 Userscript 版
+└── bilibili-danmaku-tts.user.js # 单文件全功能 Userscript 版（自动生成，请勿直接修改）
 ```
 
-运行测试（需 Node.js 18+，无需安装依赖）：
+扩展版与油猴版共用 `core/`、`ui/`、`content.js` 同一套源码，版本号和匹配规则以 `manifest.json` 为准。改动后重新生成油猴脚本（需 Node.js 18+，无需安装依赖）：
+
+```bash
+node scripts/build-userscript.js
+```
+
+运行测试（会检查油猴脚本是否已同步）：
 
 ```bash
 node --test tests/*.test.js
