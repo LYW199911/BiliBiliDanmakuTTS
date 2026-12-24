@@ -7,6 +7,9 @@
 // @match        https://www.bilibili.com/video/*
 // @match        https://www.bilibili.com/list/*
 // @match        https://www.bilibili.com/bangumi/play/*
+// @match        https://www.bilibili.com/*/video/*
+// @match        https://www.bilibili.com/*/list/*
+// @match        https://www.bilibili.com/*/bangumi/play/*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
@@ -550,6 +553,7 @@
   // 压音期间，与引擎写入值相差超过此幅度才视为用户手动调节（容忍播放器自身的取整）
   const VOLUME_TOLERANCE = 0.02;
   const SPEECH_START_TIMEOUT_MS = 5000;
+  const STEP_INPUT_WINDOW_MS = 300; // 按键/滚轮后多久内的音量变化视为相对调节
 
   class TTSEngine {
     constructor() {
@@ -571,6 +575,16 @@
       this.onEnd = null;
       this.onVideoVolumeChange = null;
       this._onVolChange = null;
+
+      // 记录方向键/滚轮操作时间，用于识别相对调节
+      this._lastStepInputAt = 0;
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        const markStepInput = () => { this._lastStepInputAt = Date.now(); };
+        window.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') markStepInput();
+        }, true);
+        window.addEventListener('wheel', markStepInput, { capture: true, passive: true });
+      }
     }
 
     getEffectiveVolume() {
@@ -585,7 +599,7 @@
       if (this.videoEl === videoEl) return;
 
       if (this.videoEl) {
-        this.videoEl.removeEventListener('volumechange', this._onVolChange);
+        this.videoEl.removeEventListener('volumechange', this._onVolChange, true);
         this._stopFade();
         if (this.isDucked) {
           this.videoEl.volume = this.origVol;
@@ -597,24 +611,35 @@
       if (videoEl) {
         this.origVol = videoEl.volume;
 
-        // 实时监听 B 站原生播放器音量滑块变化
-        this._onVolChange = () => this._syncUserVolume();
-        videoEl.addEventListener('volumechange', this._onVolChange);
+        // 监听用户在 B 站播放器上的音量调节。压音自身引起的变化则在捕获阶段拦下：
+        // 否则播放器会把压低后的音量存为用户偏好，刷新或打开下个视频时就从低音量开始
+        this._onVolChange = (event) => {
+          if (this._isOwnVolume()) {
+            event.stopImmediatePropagation();
+          } else {
+            this._syncUserVolume();
+          }
+        };
+        videoEl.addEventListener('volumechange', this._onVolChange, true);
       }
     }
 
     /**
      * 若当前音量是用户调出来的，则采纳为新的原音量。
-     * 压音期间用户的调节同样生效：以其听到的音量为准，并停止正在进行的淡入淡出。
+     * 压音期间用户的调节同样生效：拖动滑块以所选音量为准，方向键/滚轮则在原音量上加减。
      * @returns {boolean} 压音期间是否检测到用户调节
      */
     _syncUserVolume() {
-      const current = this.videoEl.volume;
-      if (this.isDucked && Math.abs(current - this._lastWrittenVolume) <= VOLUME_TOLERANCE) {
-        return false;
-      }
+      if (this._isOwnVolume()) return false;
 
       const changedWhileDucked = this.isDucked;
+      let current = this.videoEl.volume;
+      if (changedWhileDucked && Date.now() - this._lastStepInputAt < STEP_INPUT_WINDOW_MS) {
+        // 方向键/滚轮是在压低后的音量上加减，换算回原音量并写回，让播放器记录正确的值
+        const stepped = this.origVol + (current - this._lastWrittenVolume);
+        current = Math.round(Math.min(1, Math.max(0, stepped)) * 100) / 100;
+        this.videoEl.volume = current;
+      }
       this._stopFade();
       this.isDucked = false;
       this.origVol = current;
@@ -622,6 +647,12 @@
         this.onVideoVolumeChange(current);
       }
       return changedWhileDucked;
+    }
+
+    /** 当前音量是否为压音/淡入淡出写入的值（而非用户调节） */
+    _isOwnVolume() {
+      return this.isDucked &&
+        Math.abs(this.videoEl.volume - this._lastWrittenVolume) <= VOLUME_TOLERANCE;
     }
 
     _stopFade() {

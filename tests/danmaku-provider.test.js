@@ -25,6 +25,9 @@ test('识别各类页面的视频标识', () => {
     '/list/watchlater?bvid=BV1xx411c7mD': { bvid: 'BV1xx411c7mD' },
     '/list/ml123?oid=170001': { aid: '170001' },
     '/bangumi/play/ep330798': { epId: '330798' },
+    // 海外访问会跳转到带语言前缀的地址
+    '/zh-Hans/video/BV1xx411c7mD/': { bvid: 'BV1xx411c7mD' },
+    '/zh-Hans/bangumi/play/ep330798': { epId: '330798' },
     '/bangumi/play/ss33802': { seasonId: '33802' },
     '/list/watchlater': null
   };

@@ -42,6 +42,8 @@ class FakeSynth {
 }
 
 global.window = global;
+const windowEvents = new EventTarget();
+global.addEventListener = windowEvents.addEventListener.bind(windowEvents);
 global.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
 console.log = () => {};
 const { TTSEngine } = require('../core/tts-engine.js');
@@ -100,6 +102,32 @@ test('朗读途中用户调节的音量会被保留', async () => {
   await sleep(300);
   assert.equal(video.volume, 0.6);
   assert.equal(engine.originalVideoVolume, 0.6);
+});
+
+test('播放器看不到压音产生的音量变化，但能看到用户调节', async () => {
+  const { engine, video } = setup(1);
+  const seen = [];
+  video.addEventListener('volumechange', () => seen.push(video.volume));
+  await engine.speak({ textToSpeak: '弹幕' });
+  await sleep(300);
+  assert.deepEqual(seen.filter((v) => v !== 1), []);
+  const second = engine.speak({ textToSpeak: '弹幕' });
+  await sleep(180);
+  video.volume = 0.6;
+  await second;
+  assert.deepEqual(seen.filter((v) => v !== 1), [0.6]);
+});
+
+test('朗读途中用方向键调节时，在原音量上加减', async () => {
+  const { engine, video } = setup(1);
+  const done = engine.speak({ textToSpeak: '弹幕' });
+  await sleep(180);
+  windowEvents.dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowDown' }));
+  video.volume -= 0.1; // 播放器在压低后的音量上减 10%
+  await done;
+  await sleep(300);
+  assert.equal(video.volume, 0.9);
+  assert.equal(engine.originalVideoVolume, 0.9);
 });
 
 test('出声前即视为占用，不会堆积发音', async () => {

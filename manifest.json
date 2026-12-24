@@ -28,7 +28,10 @@
       "matches": [
         "*://www.bilibili.com/video/*",
         "*://www.bilibili.com/list/*",
-        "*://www.bilibili.com/bangumi/play/*"
+        "*://www.bilibili.com/bangumi/play/*",
+        "*://www.bilibili.com/*/video/*",
+        "*://www.bilibili.com/*/list/*",
+        "*://www.bilibili.com/*/bangumi/play/*"
       ],
       "js": [
         "core/slang-dict.js",
