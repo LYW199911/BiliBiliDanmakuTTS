@@ -31,6 +31,7 @@ class TTSEngine {
     this._lastWrittenVolume = null;  // 引擎最近一次写入的音量，用于区分用户操作
     this.duckingTimer = null;
     this.availableVoices = [];
+    this.onVoicesChange = null;      // 音色列表加载或变化时的回调（浏览器通常异步加载音色）
     this.onSpeechStart = null;
     this.onSpeechEnd = null;
     this.onVideoVolumeChange = null; // 当 B 站播放器音量变化时的回调通知
@@ -78,6 +79,9 @@ class TTSEngine {
                  (name.includes('natural') && (lang.includes('zh') || name.includes('chinese')));
         });
         this.availableVoices = chineseVoices;
+        if (typeof this.onVoicesChange === 'function') {
+          this.onVoicesChange(chineseVoices);
+        }
       };
       updateVoices();
       window.speechSynthesis.onvoiceschanged = updateVoices;

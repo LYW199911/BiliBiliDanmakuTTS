@@ -744,6 +744,11 @@ class FloatingPanel {
     const select = document.getElementById('bili-tts-voice-select');
     if (!select || !voices || voices.length === 0) return;
 
+    // 列表没有变化时不重建，避免打断用户正在进行的选择
+    const signature = voices.map(v => `${v.name}|${v.lang}`).join('\n');
+    if (signature === this._voicesSignature) return;
+    this._voicesSignature = signature;
+
     select.innerHTML = '<option value="">默认优选中文音色</option>';
     voices.forEach(v => {
       const opt = document.createElement('option');
@@ -753,7 +758,7 @@ class FloatingPanel {
     });
 
     // 恢复记忆的音色选择
-    if (this.selectedVoiceName) {
+    if (voices.some(v => v.name === this.selectedVoiceName)) {
       select.value = this.selectedVoiceName;
     }
   }

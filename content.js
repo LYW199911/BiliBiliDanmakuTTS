@@ -168,11 +168,12 @@
       panel.updateVideoVolume(volRatio);
     };
 
-    // 填充声音列表到 UI
-    setTimeout(() => {
-      panel.populateVoices(ttsEngine.availableVoices);
-      updateBadgeState();
-    }, 1000);
+    // 填充声音列表到 UI：音色由浏览器异步加载，何时就绪就何时更新
+    ttsEngine.onVoicesChange = (voices) => panel.populateVoices(voices);
+    panel.populateVoices(ttsEngine.availableVoices);
+    updateBadgeState();
+    // 部分浏览器（如 Safari）不触发 voiceschanged，稍后主动再查一次
+    setTimeout(() => ttsEngine.initVoices(), 1000);
 
     // 3. 绑定发音事件与浮层 Toast
     ttsEngine.onSpeechStart = (spokenText) => {

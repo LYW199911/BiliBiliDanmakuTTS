@@ -130,6 +130,16 @@ test('朗读途中用方向键调节时，在原音量上加减', async () => {
   assert.equal(engine.originalVideoVolume, 0.9);
 });
 
+test('音色延迟加载完成后会通知界面，且只包含中文音色', () => {
+  const { engine } = setup(1);
+  const updates = [];
+  engine.onVoicesChange = (voices) => updates.push(voices.map((v) => v.name));
+  assert.deepEqual(engine.availableVoices, []);
+  speechSynthesis.getVoices = () => [{ name: 'Huihui', lang: 'zh-CN' }, { name: 'David', lang: 'en-US' }];
+  speechSynthesis.onvoiceschanged();
+  assert.deepEqual(updates, [['Huihui']]);
+});
+
 test('出声前即视为占用，不会堆积发音', async () => {
   const { engine } = setup(1, { startDelay: 400 });
   const timer = setInterval(() => {
