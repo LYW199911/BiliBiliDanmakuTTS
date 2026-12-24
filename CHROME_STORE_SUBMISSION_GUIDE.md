@@ -1,14 +1,14 @@
 # Chrome Web Store 发布与审查通关指南 (CWS Submission Guide)
 
-本指南为 **BiliDanmakuTTS (v1.0.3)** 发布到 Google Chrome 网上应用店（Chrome Web Store Developer Dashboard）准备了全套现成的表单文案、权限审查申明与上传物料。
+本指南为 **BiliDanmakuTTS (v1.0.4)** 发布到 Google Chrome 网上应用店（Chrome Web Store Developer Dashboard）准备了全套现成的表单文案、权限审查申明与上传物料。
 
 ---
 
 ## 一、 打包文件与宣传物料位置
 
 * **扩展上传安装包 (ZIP)**：  
-  [`dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip)  
-  *(已严格遵循 Manifest V3 规范，移除了冗余脚本与说明，体积仅约 35KB，解压即是根目录)*
+  [`dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip)  
+  *(已严格遵循 Manifest V3 规范，移除了冗余脚本与说明，体积仅约 40KB，解压即是根目录)*
 
 * **商店图标 (Store Icon)**：  
   [`icons/icon128.png`](file:///c:/Users/lin/Desktop/Repo/BiliDanmakuTTS-Extension/icons/icon128.png) (128 x 128 px)
@@ -118,7 +118,7 @@
 1. 登录 **[Chrome 应用商店开发者信息中心 (Chrome Web Store Developer Dashboard)](https://chrome.google.com/webstore/devconsole)**；
 2. 如果是首次发布，需支付 Google 官方收取的 **$5 美元一次性开发者注册费**；
 3. 点击右上角 **“新建项” (New Item)**；
-4. 上传本扩展包：`dist/BiliDanmakuTTS-v1.0.3-ChromeWebStore.zip`；
+4. 上传本扩展包：`dist/BiliDanmakuTTS-v1.0.4-ChromeWebStore.zip`；
 5. 依次上传 `promo/` 目录中的小宣传图、大宣传图以及 2 张功能截图；
 6. 填入上述第二、三部分准备好的标题、文案、单一用途说明及权限理由；
 7. 填入隐私政策网址：`https://github.com/LYW199911/BiliBiliDanmakuTTS/blob/main/PRIVACY_POLICY.md`；

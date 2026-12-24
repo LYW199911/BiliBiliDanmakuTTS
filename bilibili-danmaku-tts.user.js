@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BiliDanmakuTTS - B站息屏听弹幕助手 (单文件免安装版)
 // @namespace    https://github.com/lin/bili-danmaku-tts
-// @version      1.0.3
+// @version      1.0.4
 // @description  专为通勤/做家务/息屏听视频设计！智能过滤水弹幕、高频梗折叠、原视频自动侧链压限 (Ducking) 与自然人声播报。
 // @author       Yuwei Lin
 // @match        https://www.bilibili.com/video/*
@@ -1047,7 +1047,7 @@
       <div class="bili-tts-card-header">
         <div class="bili-tts-card-title">
           <span>息屏听弹幕助手</span>
-          <span class="bili-tts-version-badge">v1.0.3</span>
+          <span class="bili-tts-version-badge">v1.0.4</span>
         </div>
         <button class="bili-tts-close-btn" id="bili-tts-close" title="关闭 (点击外部任意处也可关闭)">✕</button>
       </div>

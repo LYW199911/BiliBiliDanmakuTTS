@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "BiliDanmakuTTS - 息屏听弹幕助手",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "专为闭眼听视频、通勤听弹幕打造！智能过滤水弹幕、高频梗折叠、自动音频压限（Ducking）与真人级语音播报。",
   "permissions": [],
   "host_permissions": [

@@ -171,7 +171,7 @@ class FloatingPanel {
         <div class="bili-tts-card-header">
           <div class="bili-tts-card-title">
             <span>息屏听弹幕助手</span>
-            <span class="bili-tts-version-badge">v1.0.3</span>
+            <span class="bili-tts-version-badge">v1.0.4</span>
           </div>
           <button class="bili-tts-close-btn" id="bili-tts-close" title="关闭 (点击外部任意处也可关闭)">✕</button>
         </div>
